@@ -1,0 +1,39 @@
+# Environment & secret files (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+*client_secret*.json
+*.pem
+*.key
+
+# Local caches, databases & virtualenvs (kept on E: drive inside project)
+.cache/
+backend/.venv/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+backend/__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+*.log
+
+# Frontend dependencies & build artifacts
+frontend/node_modules/
+frontend/dist/
+
+# PostgreSQL bind-mounted data on E: drive
+docker-data/postgres/*
+!docker-data/postgres/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
