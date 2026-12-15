@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     jwt_secret: str = "replace_with_a_64_char_cryptographically_random_secret_key"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 720
+    vault_encryption_key: str = ""
 
     google_client_id: str = ""
     allowed_domains: str = ""

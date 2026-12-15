@@ -58,6 +58,14 @@ export function formatRelativeTime(
   return formatDate(iso, locale);
 }
 
+export function formatUsd(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  if (safe > 0 && safe < 0.01) {
+    return `$${safe.toFixed(4)}`;
+  }
+  return `$${safe.toFixed(2)}`;
+}
+
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
   if (parts.length === 0) return '?';

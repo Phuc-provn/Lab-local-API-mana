@@ -9,21 +9,31 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
-import { requestsApi, servicesApi, usersApi } from '../lib/api';
+import { requestsApi, securityApi, servicesApi, usersApi } from '../lib/api';
 import { formatDateTime } from '../lib/format';
-import type { ApiKey, ApiKeyRequest, ApiService, User, UserRole } from '../types/api';
+import type {
+  ApiKey,
+  ApiKeyRequest,
+  ApiService,
+  BudgetResetPeriod,
+  SecurityPolicy,
+  User,
+  UserRole,
+} from '../types/api';
 import { RequestStatusBadge } from '../components/Badge';
+import { ApprovalPinInput, BudgetPicker } from '../components/BudgetPicker';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { SecretKeyModal } from '../components/SecretKeyModal';
 import { ServiceScopePicker, ServiceTagList } from '../components/ServiceScopePicker';
 
 export const RequestsPage: React.FC = () => {
-  const { user, isManagerOrAdmin } = useAuth();
+  const { user, isAdmin, isManagerOrAdmin } = useAuth();
   const { t, locale } = useI18n();
   const [requests, setRequests] = useState<ApiKeyRequest[]>([]);
   const [managers, setManagers] = useState<User[]>([]);
   const [services, setServices] = useState<ApiService[]>([]);
+  const [policy, setPolicy] = useState<SecurityPolicy | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -36,6 +46,8 @@ export const RequestsPage: React.FC = () => {
   const [projectName, setProjectName] = useState('');
   const [purpose, setPurpose] = useState('');
   const [expiryDays, setExpiryDays] = useState('90');
+  const [reqBudgetUsd, setReqBudgetUsd] = useState<number | null>(10);
+  const [reqResetPeriod, setReqResetPeriod] = useState<BudgetResetPeriod>('none');
   const [requestServiceIds, setRequestServiceIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
@@ -45,8 +57,13 @@ export const RequestsPage: React.FC = () => {
   const [approveKeyName, setApproveKeyName] = useState('');
   const [approveExpiry, setApproveExpiry] = useState('90');
   const [approveManagerId, setApproveManagerId] = useState('');
+  const [approveBudgetUsd, setApproveBudgetUsd] = useState<number | null>(10);
+  const [approveResetPeriod, setApproveResetPeriod] = useState<BudgetResetPeriod>('none');
+  const [approveRpm, setApproveRpm] = useState('60');
   const [approveNote, setApproveNote] = useState('');
   const [approveServiceIds, setApproveServiceIds] = useState<string[]>([]);
+  const [approvePin, setApprovePin] = useState('');
+  const [approveErr, setApproveErr] = useState<string | null>(null);
   const [approving, setApproving] = useState(false);
 
   // Reject Modal
@@ -56,6 +73,8 @@ export const RequestsPage: React.FC = () => {
 
   // One-time Secret Key Reveal Modal
   const [revealedKey, setRevealedKey] = useState<{ apiKey: ApiKey; rawKey: string } | null>(null);
+
+  const presets = policy?.budget_presets ?? [1, 5, 10, 20, 50, 100];
 
   const roleText = (r: UserRole) =>
     r === 'admin' ? t('role.admin') : r === 'manager' ? t('role.manager') : t('role.member');
@@ -85,9 +104,13 @@ export const RequestsPage: React.FC = () => {
   }, [loadRequests]);
 
   useEffect(() => {
-    servicesApi
-      .list(false)
-      .then(setServices)
+    servicesApi.list(false).then(setServices).catch(() => {});
+    securityApi
+      .getPolicy()
+      .then((pol) => {
+        setPolicy(pol);
+        setApproveRpm(String(pol.default_rate_limit_rpm || 60));
+      })
       .catch(() => {});
 
     if (!isManagerOrAdmin) return;
@@ -111,11 +134,15 @@ export const RequestsPage: React.FC = () => {
         project_name: projectName.trim(),
         purpose: purpose.trim(),
         requested_expiry_days: expiryDays === 'never' ? null : Number(expiryDays),
+        requested_budget_usd: reqBudgetUsd,
+        budget_reset_period: reqResetPeriod,
+        provisioning_mode: 'gateway',
         service_ids: requestServiceIds,
       });
       setProjectName('');
       setPurpose('');
       setExpiryDays('90');
+      setReqBudgetUsd(10);
       setRequestServiceIds([]);
       setFormModalOpen(false);
       setSubmitSuccess(t('requests.submittedSuccess'));
@@ -132,7 +159,12 @@ export const RequestsPage: React.FC = () => {
     setApproveKeyName(req.project_name);
     setApproveExpiry(req.requested_expiry_days ? String(req.requested_expiry_days) : 'never');
     setApproveManagerId(user?.id || managers[0]?.id || '');
+    setApproveBudgetUsd(req.requested_budget_usd ?? 10);
+    setApproveResetPeriod(req.budget_reset_period || 'none');
+    setApproveRpm(String(policy?.default_rate_limit_rpm || 60));
     setApproveNote('');
+    setApprovePin('');
+    setApproveErr(null);
     setApproveServiceIds((req.services ?? []).map((s) => s.id));
   };
 
@@ -140,7 +172,7 @@ export const RequestsPage: React.FC = () => {
     e.preventDefault();
     if (!approveTarget) return;
     setApproving(true);
-    setError(null);
+    setApproveErr(null);
     try {
       const noExpiry = approveExpiry === 'never';
       const res = await requestsApi.approve(approveTarget.id, {
@@ -150,12 +182,19 @@ export const RequestsPage: React.FC = () => {
         managed_by: approveManagerId || undefined,
         review_note: approveNote.trim() || undefined,
         service_ids: approveServiceIds,
+        provisioning_mode: 'gateway',
+        budget_limit_usd: approveBudgetUsd,
+        no_budget_limit: approveBudgetUsd === null,
+        budget_reset_period: approveResetPeriod,
+        rate_limit_rpm: Number(approveRpm) || 60,
+        approval_pin: approvePin || undefined,
       });
       setApproveTarget(null);
+      setApprovePin('');
       setRevealedKey({ apiKey: res.api_key, rawKey: res.raw_key });
       await loadRequests();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to approve request.');
+      setApproveErr(err instanceof Error ? err.message : 'Failed to approve request.');
     } finally {
       setApproving(false);
     }
@@ -213,6 +252,15 @@ export const RequestsPage: React.FC = () => {
           </select>
         </div>
       </div>
+
+      <BudgetPicker
+        label={t('budget.requestedLabel')}
+        presets={presets}
+        value={reqBudgetUsd}
+        onChange={setReqBudgetUsd}
+        resetPeriod={reqResetPeriod}
+        onResetPeriodChange={setReqResetPeriod}
+      />
 
       <ServiceScopePicker
         label={t('services.requestedApis')}
@@ -357,9 +405,9 @@ export const RequestsPage: React.FC = () => {
               <thead className="bg-zinc-50/80 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                 <tr>
                   <th className="px-4 py-3">{t('requests.col.project')}</th>
+                  <th className="px-4 py-3">{t('budget.requestedLabel')}</th>
                   <th className="px-4 py-3">{t('services.requestedApis')}</th>
                   {isManagerOrAdmin && <th className="px-4 py-3">{t('requests.col.requester')}</th>}
-                  <th className="px-4 py-3">{t('requests.col.duration')}</th>
                   <th className="px-4 py-3">{t('requests.col.status')}</th>
                   <th className="px-4 py-3">{t('requests.col.review')}</th>
                   <th className="px-4 py-3">{t('requests.col.submitted')}</th>
@@ -371,11 +419,26 @@ export const RequestsPage: React.FC = () => {
               <tbody className="divide-y divide-zinc-100 bg-white">
                 {requests.map((req) => (
                   <tr key={req.id} className="align-top transition hover:bg-zinc-50/70">
-                    <td className="max-w-sm px-4 py-3.5">
+                    <td className="max-w-xs px-4 py-3.5">
                       <p className="font-medium text-zinc-900">{req.project_name}</p>
                       <p className="mt-1 whitespace-pre-wrap text-zinc-500">{req.purpose}</p>
+                      <p className="mt-1 text-[11px] text-zinc-400">
+                        {req.requested_expiry_days
+                          ? t('duration.daysCount', { days: req.requested_expiry_days })
+                          : t('duration.noExpiry')}
+                      </p>
                     </td>
-                    <td className="max-w-[220px] px-4 py-3.5">
+                    <td className="whitespace-nowrap px-4 py-3.5">
+                      <p className="font-mono font-semibold text-zinc-900">
+                        {req.requested_budget_usd !== null
+                          ? `$${req.requested_budget_usd.toFixed(2)}`
+                          : t('budget.unlimited')}
+                      </p>
+                      <span className="mt-1 inline-block rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600">
+                        AI Gateway
+                      </span>
+                    </td>
+                    <td className="max-w-[200px] px-4 py-3.5">
                       <ServiceTagList services={req.services} compact />
                     </td>
                     {isManagerOrAdmin && (
@@ -384,11 +447,6 @@ export const RequestsPage: React.FC = () => {
                         <p className="text-[11px] text-zinc-400">{req.requester.email}</p>
                       </td>
                     )}
-                    <td className="whitespace-nowrap px-4 py-3.5 tabular-nums text-zinc-600">
-                      {req.requested_expiry_days
-                        ? t('duration.daysCount', { days: req.requested_expiry_days })
-                        : t('duration.noExpiry')}
-                    </td>
                     <td className="px-4 py-3.5">
                       <RequestStatusBadge status={req.status} />
                     </td>
@@ -454,10 +512,10 @@ export const RequestsPage: React.FC = () => {
         description={t('requests.newModal.desc')}
         maxWidthClass="max-w-xl"
       >
-        {requestFormFields}
+        <div className="max-h-[75vh] overflow-y-auto pr-1">{requestFormFields}</div>
       </Modal>
 
-      {/* Approve Request Modal */}
+      {/* Approve Request Modal (with Budget Presets + Mode + Approval PIN) */}
       <Modal
         open={Boolean(approveTarget)}
         onClose={() => setApproveTarget(null)}
@@ -472,7 +530,13 @@ export const RequestsPage: React.FC = () => {
         }
         maxWidthClass="max-w-xl"
       >
-        <form onSubmit={handleApprove} className="space-y-4">
+        <form onSubmit={handleApprove} className="max-h-[75vh] space-y-4 overflow-y-auto pr-1">
+          {approveErr && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {approveErr}
+            </div>
+          )}
+
           <div>
             <label className="mb-1 block text-xs font-medium text-zinc-700">
               {t('requests.approveModal.keyName')}
@@ -487,7 +551,17 @@ export const RequestsPage: React.FC = () => {
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <BudgetPicker
+            label={t('budget.label')}
+            presets={presets}
+            value={approveBudgetUsd}
+            onChange={setApproveBudgetUsd}
+            allowUnlimited={isAdmin}
+            resetPeriod={approveResetPeriod}
+            onResetPeriodChange={setApproveResetPeriod}
+          />
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-zinc-700">
                 {t('keys.createModal.expiryLabel')}
@@ -495,7 +569,7 @@ export const RequestsPage: React.FC = () => {
               <select
                 value={approveExpiry}
                 onChange={(e) => setApproveExpiry(e.target.value)}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none"
               >
                 <option value="30">{t('duration.30')}</option>
                 <option value="60">{t('duration.60')}</option>
@@ -512,7 +586,7 @@ export const RequestsPage: React.FC = () => {
               <select
                 value={approveManagerId}
                 onChange={(e) => setApproveManagerId(e.target.value)}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none"
               >
                 {managers.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -520,6 +594,19 @@ export const RequestsPage: React.FC = () => {
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700">
+                {t('budget.rpmLabel')}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                value={approveRpm}
+                onChange={(e) => setApproveRpm(e.target.value)}
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none"
+              />
             </div>
           </div>
 
@@ -539,9 +626,15 @@ export const RequestsPage: React.FC = () => {
               value={approveNote}
               onChange={(e) => setApproveNote(e.target.value)}
               placeholder={t('requests.approveModal.notePlaceholder')}
-              className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 focus:border-indigo-500 focus:outline-none"
             />
           </div>
+
+          <ApprovalPinInput
+            value={approvePin}
+            onChange={setApprovePin}
+            required={Boolean(policy?.require_approval_pin)}
+          />
 
           <div className="flex justify-end gap-2 border-t border-zinc-200 pt-4">
             <button
@@ -585,7 +678,7 @@ export const RequestsPage: React.FC = () => {
               value={rejectNote}
               onChange={(e) => setRejectNote(e.target.value)}
               placeholder={t('requests.rejectModal.reasonPlaceholder')}
-              className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
+              className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 focus:border-rose-500 focus:outline-none"
             />
           </div>
           <div className="flex justify-end gap-2 border-t border-zinc-200 pt-4">

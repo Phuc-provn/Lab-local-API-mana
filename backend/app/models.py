@@ -71,7 +71,7 @@ api_key_request_services = Table(
 
 
 class ApiService(Base):
-    """Catalog of internal lab APIs, hardware gateways, and task scopes (e.g., GPU 1, Edge Device)."""
+    """Catalog of AI Providers (OpenAI, Claude, Gemini/Nano Banana, OpenRouter) and Lab Hardware."""
 
     __tablename__ = "api_services"
 
@@ -79,8 +79,15 @@ class ApiService(Base):
     slug: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(64), default="general", server_default="general", nullable=False)
+    provider_type: Mapped[str] = mapped_column(String(32), default="custom", server_default="custom", nullable=False)
+    provisioning_mode: Mapped[str] = mapped_column(String(32), default="gateway", server_default="gateway", nullable=False)
     endpoint_prefix: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    upstream_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    upstream_auth_header: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    upstream_auth_prefix: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    upstream_auth_secret_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    timeout_seconds: Mapped[float] = mapped_column(Float, default=30.0, server_default="30.0", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
@@ -108,6 +115,9 @@ class User(Base):
         nullable=False,
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    approval_pin_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    pin_failed_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    pin_locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
     )
@@ -139,6 +149,9 @@ class ApiKeyRequest(Base):
     project_name: Mapped[str] = mapped_column(String(255), nullable=False)
     purpose: Mapped[str] = mapped_column(Text, nullable=False)
     requested_expiry_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    requested_budget_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    budget_reset_period: Mapped[str] = mapped_column(String(16), default="none", server_default="none", nullable=False)
+    provisioning_mode: Mapped[str] = mapped_column(String(32), default="gateway", server_default="gateway", nullable=False)
     status: Mapped[RequestStatus] = mapped_column(
         SAEnum(RequestStatus, name="request_status", values_callable=lambda obj: [e.value for e in obj]),
         default=RequestStatus.PENDING,
@@ -183,6 +196,14 @@ class ApiKey(Base):
     managed_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
     )
+    provisioning_mode: Mapped[str] = mapped_column(String(32), default="gateway", server_default="gateway", nullable=False)
+    external_provider: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    external_key_hash: Mapped[Optional[str]] = mapped_column(String(128), index=True, nullable=True)
+    budget_limit_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    spent_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0.0", nullable=False)
+    budget_reset_period: Mapped[str] = mapped_column(String(16), default="none", server_default="none", nullable=False)
+    budget_period_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    rate_limit_rpm: Mapped[int] = mapped_column(Integer, default=60, server_default="60", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -220,8 +241,59 @@ class ApiUsageLog(Base):
     status_code: Mapped[int] = mapped_column(Integer, nullable=False)
     ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     response_time_ms: Mapped[float] = mapped_column(Float, nullable=False)
+    service_slug: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
+    model_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0.0", nullable=False)
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now(), index=True, nullable=False
     )
 
     api_key: Mapped["ApiKey"] = relationship("ApiKey", back_populates="usage_logs")
+
+
+class LabSecurityPolicy(Base):
+    """Singleton row (id=1) holding lab-wide budget guardrails, presets, and encrypted OpenRouter Provisioning Key."""
+
+    __tablename__ = "lab_security_policies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    require_approval_pin: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    lab_monthly_budget_cap_usd: Mapped[Optional[float]] = mapped_column(Float, default=500.0, nullable=True)
+    max_manager_approval_usd: Mapped[float] = mapped_column(Float, default=50.0, server_default="50.0", nullable=False)
+    default_rate_limit_rpm: Mapped[int] = mapped_column(Integer, default=60, server_default="60", nullable=False)
+    block_private_upstreams: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    budget_presets_json: Mapped[str] = mapped_column(
+        Text, default="[1, 5, 10, 20, 50, 100]", server_default="[1, 5, 10, 20, 50, 100]", nullable=False
+    )
+    openrouter_provisioning_key_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now(), nullable=False
+    )
+
+
+class SecurityAuditLog(Base):
+    """Append-only tamper-evident audit log chained with SHA-256 hashes."""
+
+    __tablename__ = "security_audit_logs"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    actor_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    actor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), default="info", server_default="info", nullable=False)
+    target_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    target_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    details_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    entry_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), index=True, nullable=False
+    )

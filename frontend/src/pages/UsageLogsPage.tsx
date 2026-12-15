@@ -27,6 +27,9 @@ export const UsageLogsPage: React.FC = () => {
   // Built-in API Key Tester state
   const [testRawKey, setTestRawKey] = useState(initialTestKey);
   const [testEndpoint, setTestEndpoint] = useState<string>('/api/v1/lab/test');
+  const [testSubpath, setTestSubpath] = useState<string>('');
+  const [testMethod, setTestMethod] = useState<'GET' | 'POST'>('GET');
+  const [testBodyJson, setTestBodyJson] = useState<string>('{}');
   const [services, setServices] = useState<ApiService[]>([]);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<LabTestResult | null>(null);
@@ -85,22 +88,89 @@ export const UsageLogsPage: React.FC = () => {
     return () => clearTimeout(timer);
   }, [loadLogs]);
 
+  const isGatewaySelected = testEndpoint.startsWith('/api/v1/gateway/');
+
+  const handleSelectEndpoint = (val: string) => {
+    setTestEndpoint(val);
+    if (!val.startsWith('/api/v1/gateway/')) return;
+    const svc = services.find((s) => s.gateway_path === val);
+    if (!svc) return;
+    if (svc.provider_type === 'gemini') {
+      setTestMethod('POST');
+      setTestSubpath('/v1beta/models/gemini-2.5-flash:generateContent');
+      setTestBodyJson(
+        JSON.stringify(
+          { contents: [{ parts: [{ text: 'Hello Gemini! Reply in one short sentence.' }] }] },
+          null,
+          2
+        )
+      );
+    } else if (svc.provider_type === 'openai' || svc.provider_type === 'openrouter') {
+      setTestMethod('POST');
+      setTestSubpath('/v1/chat/completions');
+      setTestBodyJson(
+        JSON.stringify(
+          {
+            model: svc.provider_type === 'openrouter' ? 'google/gemini-2.5-flash' : 'gpt-4o-mini',
+            messages: [{ role: 'user', content: 'Hello! Reply in one short sentence.' }],
+          },
+          null,
+          2
+        )
+      );
+    } else if (svc.provider_type === 'anthropic') {
+      setTestMethod('POST');
+      setTestSubpath('/v1/messages');
+      setTestBodyJson(
+        JSON.stringify(
+          {
+            model: 'claude-3-5-haiku-latest',
+            max_tokens: 128,
+            messages: [{ role: 'user', content: 'Hello Claude! Reply in one short sentence.' }],
+          },
+          null,
+          2
+        )
+      );
+    }
+  };
+
   const handleRunTest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!testRawKey.trim()) return;
     setTesting(true);
     setTestError(null);
     try {
-      const method = testEndpoint === '/api/v1/lab/echo' ? 'POST' : 'GET';
-      const result = await labApi.testKey(testRawKey, testEndpoint, method, {
+      const method: 'GET' | 'POST' =
+        testEndpoint === '/api/v1/lab/echo'
+          ? 'POST'
+          : isGatewaySelected
+            ? testMethod
+            : 'GET';
+      const cleanedSub = testSubpath.trim().replace(/^\/+/, '');
+      const fullEndpoint =
+        isGatewaySelected && cleanedSub ? `${testEndpoint}/${cleanedSub}` : testEndpoint;
+
+      let parsedPayload: Record<string, unknown> = {
         source: 'labkey-console-tester',
         check: 'live-tracking',
-      });
+      };
+      if (isGatewaySelected && method === 'POST' && testBodyJson.trim()) {
+        try {
+          parsedPayload = JSON.parse(testBodyJson);
+        } catch {
+          setTestError('Invalid JSON payload.');
+          setTesting(false);
+          return;
+        }
+      }
+
+      const result = await labApi.testKey(testRawKey, fullEndpoint, method, parsedPayload);
       setTestResult(result);
       setTimeout(() => {
         setOffset(0);
         loadLogs();
-      }, 220);
+      }, 250);
     } catch (err) {
       setTestError(err instanceof Error ? err.message : 'Test request failed.');
     } finally {
@@ -139,7 +209,7 @@ export const UsageLogsPage: React.FC = () => {
           <div className="md:col-span-4">
             <select
               value={testEndpoint}
-              onChange={(e) => setTestEndpoint(e.target.value)}
+              onChange={(e) => handleSelectEndpoint(e.target.value)}
               className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-800 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             >
               <optgroup label={t('services.tester.generalGroup')}>
@@ -155,6 +225,17 @@ export const UsageLogsPage: React.FC = () => {
                   ))}
                 </optgroup>
               )}
+              {services.some((s) => s.has_upstream) && (
+                <optgroup label={t('services.tester.gatewayGroup')}>
+                  {services
+                    .filter((s) => s.has_upstream)
+                    .map((svc) => (
+                      <option key={`gw-${svc.id}`} value={svc.gateway_path}>
+                        PROXY {svc.gateway_path} — {svc.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </select>
           </div>
           <div className="md:col-span-2">
@@ -167,6 +248,40 @@ export const UsageLogsPage: React.FC = () => {
               {testing ? t('logs.tester.sending') : t('logs.tester.send')}
             </button>
           </div>
+          {isGatewaySelected && (
+            <>
+              <div className="md:col-span-2">
+                <select
+                  value={testMethod}
+                  onChange={(e) => setTestMethod(e.target.value as 'GET' | 'POST')}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-800 focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                </select>
+              </div>
+              <div className="md:col-span-10">
+                <input
+                  type="text"
+                  value={testSubpath}
+                  onChange={(e) => setTestSubpath(e.target.value)}
+                  placeholder={t('services.tester.subpathPlaceholder')}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+              </div>
+              {testMethod === 'POST' && (
+                <div className="md:col-span-12">
+                  <textarea
+                    rows={3}
+                    value={testBodyJson}
+                    onChange={(e) => setTestBodyJson(e.target.value)}
+                    placeholder='{"contents":[{"parts":[{"text":"Hello!"}]}]}'
+                    className="w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-900 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  />
+                </div>
+              )}
+            </>
+          )}
         </form>
 
         {testError && (
@@ -295,7 +410,9 @@ export const UsageLogsPage: React.FC = () => {
                     <th className="px-4 py-3">{t('logs.col.key')}</th>
                     <th className="px-4 py-3">{t('logs.col.method')}</th>
                     <th className="px-4 py-3">{t('logs.col.endpoint')}</th>
+                    <th className="px-4 py-3">{t('logs.col.model')}</th>
                     <th className="px-4 py-3">{t('logs.col.status')}</th>
+                    <th className="px-4 py-3 text-right">{t('logs.col.cost')}</th>
                     <th className="px-4 py-3 text-right">{t('logs.col.latency')}</th>
                     <th className="px-4 py-3">{t('logs.col.ip')}</th>
                   </tr>
@@ -319,7 +436,25 @@ export const UsageLogsPage: React.FC = () => {
                         {log.endpoint}
                       </td>
                       <td className="px-4 py-3">
+                        {log.model_name || log.input_tokens > 0 || log.output_tokens > 0 ? (
+                          <div>
+                            <p className="font-mono text-[11px] font-medium text-zinc-800">
+                              {log.model_name || log.service_slug || '—'}
+                            </p>
+                            <p className="font-mono text-[10px] tabular-nums text-zinc-400">
+                              {log.input_tokens.toLocaleString()} in /{' '}
+                              {log.output_tokens.toLocaleString()} out
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-zinc-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
                         <HttpStatusBadge code={log.status_code} />
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right font-mono tabular-nums text-zinc-700">
+                        {log.cost_usd > 0 ? `$${log.cost_usd.toFixed(4)}` : '—'}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-mono tabular-nums text-zinc-700">
                         {log.response_time_ms.toFixed(1)} ms

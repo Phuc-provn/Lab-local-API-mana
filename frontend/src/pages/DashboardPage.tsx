@@ -15,14 +15,16 @@ import {
   Activity,
   ArrowUpRight,
   Clock,
+  DollarSign,
   Inbox,
   KeyRound,
   RefreshCw,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { analyticsApi } from '../lib/api';
-import { formatShortDate } from '../lib/format';
+import { formatShortDate, formatUsd } from '../lib/format';
 import type { AnalyticsOverview } from '../types/api';
+import { AdminBillingAlerts } from '../components/AdminBillingAlerts';
 
 const RANGE_OPTIONS = [
   { label: '7D', value: 7 },
@@ -38,21 +40,40 @@ export const DashboardPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [rankTab, setRankTab] = useState<'keys' | 'members'>('keys');
 
-  const fetchOverview = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await analyticsApi.overview(days);
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load analytics.');
-    } finally {
-      setLoading(false);
-    }
-  }, [days]);
+  const fetchOverview = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await analyticsApi.overview(days);
+        setData(res);
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof Error ? err.message : 'Failed to load analytics.');
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [days]
+  );
 
   useEffect(() => {
     fetchOverview();
+  }, [fetchOverview]);
+
+  // Silent live refresh every 10s so spend & request KPIs stay fresh
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchOverview(true);
+      }
+    }, 10_000);
+    return () => clearInterval(interval);
   }, [fetchOverview]);
 
   const kpis = data?.kpis;
@@ -84,6 +105,8 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <AdminBillingAlerts />
+
       {/* Header Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5">
@@ -105,7 +128,7 @@ export const DashboardPage: React.FC = () => {
 
         <button
           type="button"
-          onClick={fetchOverview}
+          onClick={() => fetchOverview(false)}
           disabled={loading}
           className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50"
         >
@@ -121,7 +144,31 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <div className="rounded-xl border border-zinc-200 bg-white p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-500">
+              {t('dashboard.kpi.monthlySpend')}
+            </span>
+            <DollarSign className="h-4 w-4 text-emerald-600" />
+          </div>
+          <p className="mt-2.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-zinc-900">
+            {kpis ? formatUsd(kpis.total_spend_month_usd) : '—'}
+          </p>
+          <p className="mt-1 text-xs text-zinc-500">
+            {kpis
+              ? kpis.lab_monthly_budget_cap_usd
+                ? t('dashboard.kpi.ofMonthlyCap', {
+                    cap: kpis.lab_monthly_budget_cap_usd.toFixed(0),
+                  })
+                : t('dashboard.kpi.tokensProcessed', {
+                    tokens: kpis.total_tokens_period.toLocaleString(locale),
+                    days,
+                  })
+              : t('common.loading')}
+          </p>
+        </div>
+
         <div className="rounded-xl border border-zinc-200 bg-white p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-zinc-500">

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cpu, Database, HardDrive, Layers, Radio } from 'lucide-react';
+import { Globe, Image, Layers, Mic, Sparkles } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import type { TranslationKey } from '../i18n/translations';
 import type { ApiServiceSummary } from '../types/api';
@@ -8,30 +8,30 @@ const categoryStyles: Record<
   string,
   { cls: string; labelKey: TranslationKey; icon: React.ComponentType<{ className?: string }> }
 > = {
-  compute: {
+  llm: {
     cls: 'bg-indigo-50 text-indigo-700 ring-indigo-600/20',
-    labelKey: 'services.cat.compute',
-    icon: Cpu,
+    labelKey: 'services.cat.llm',
+    icon: Sparkles,
   },
-  edge: {
-    cls: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
-    labelKey: 'services.cat.edge',
-    icon: HardDrive,
-  },
-  iot: {
+  image: {
     cls: 'bg-amber-50 text-amber-700 ring-amber-600/20',
-    labelKey: 'services.cat.iot',
-    icon: Radio,
+    labelKey: 'services.cat.image',
+    icon: Image,
   },
-  data: {
+  audio: {
+    cls: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
+    labelKey: 'services.cat.audio',
+    icon: Mic,
+  },
+  aggregator: {
     cls: 'bg-sky-50 text-sky-700 ring-sky-600/20',
-    labelKey: 'services.cat.data',
-    icon: Database,
+    labelKey: 'services.cat.aggregator',
+    icon: Layers,
   },
   general: {
     cls: 'bg-zinc-100 text-zinc-700 ring-zinc-500/20',
     labelKey: 'services.cat.general',
-    icon: Layers,
+    icon: Globe,
   },
 };
 

@@ -5,15 +5,35 @@ import type {
   ApiKeyRequest,
   ApiKeyRequestApprovedResponse,
   ApiService,
+  AuditChainVerify,
   AuthConfig,
   AuthTokenResponse,
+  BillingAlert,
+  BudgetResetPeriod,
+  OpenRouterCredits,
+  OpenRouterSyncResult,
+  PaginatedAuditLogs,
   PaginatedUsageLogs,
+  ProviderType,
+  ProvisioningMode,
   RequestStatus,
+  SecurityPolicy,
+  UpstreamProbeResult,
   User,
   UserRole,
 } from '../types/api';
 
 const TOKEN_STORAGE_KEY = 'labkey_jwt_token';
+
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+export function buildApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -60,7 +80,7 @@ async function request<T>(
     }
   }
 
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(buildApiUrl(path), { ...options, headers });
 
   if (response.status === 401 && authenticated && unauthorizedHandler) {
     unauthorizedHandler();
@@ -127,6 +147,55 @@ export const usersApi = {
     }),
 };
 
+export const securityApi = {
+  getPolicy: () => request<SecurityPolicy>('/api/v1/security/policy'),
+  updatePolicy: (body: {
+    require_approval_pin?: boolean;
+    lab_monthly_budget_cap_usd?: number | null;
+    clear_monthly_cap?: boolean;
+    max_manager_approval_usd?: number;
+    default_rate_limit_rpm?: number;
+    block_private_upstreams?: boolean;
+    budget_presets?: number[];
+    openrouter_provisioning_key?: string;
+    clear_openrouter_key?: boolean;
+    approval_pin?: string;
+  }) =>
+    request<SecurityPolicy>('/api/v1/security/policy', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  setPin: (body: { current_pin?: string; new_pin: string }) =>
+    request<{ status: string; message: string }>('/api/v1/security/pin', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getOpenRouterCredits: () => request<OpenRouterCredits>('/api/v1/security/openrouter/credits'),
+  syncAllOpenRouter: () =>
+    request<OpenRouterSyncResult>('/api/v1/security/openrouter/sync', { method: 'POST' }),
+  listAuditLogs: (filters?: {
+    severity?: 'info' | 'warning' | 'critical' | '';
+    action?: string;
+    limit?: number;
+    offset?: number;
+  }) =>
+    request<PaginatedAuditLogs>(
+      `/api/v1/security/audit${buildQuery({
+        severity: filters?.severity || undefined,
+        action: filters?.action,
+        limit: filters?.limit ?? 40,
+        offset: filters?.offset ?? 0,
+      })}`
+    ),
+  verifyAuditChain: () => request<AuditChainVerify>('/api/v1/security/audit/verify'),
+  listBillingAlerts: () => request<BillingAlert[]>('/api/v1/security/billing-alerts'),
+  acknowledgeBillingAlert: (serviceSlug: string) =>
+    request<{ status: string; service_slug: string }>(
+      `/api/v1/security/billing-alerts/${encodeURIComponent(serviceSlug)}/acknowledge`,
+      { method: 'POST' }
+    ),
+};
+
 export const servicesApi = {
   list: (includeInactive = false) =>
     request<ApiService[]>(
@@ -136,8 +205,16 @@ export const servicesApi = {
     name: string;
     slug: string;
     category: string;
+    provider_type?: ProviderType;
+    provisioning_mode?: ProvisioningMode;
     endpoint_prefix: string;
     description?: string;
+    upstream_url?: string;
+    upstream_auth_header?: string;
+    upstream_auth_prefix?: string;
+    upstream_auth_secret?: string;
+    timeout_seconds?: number;
+    approval_pin?: string;
   }) =>
     request<ApiService>('/api/v1/services', {
       method: 'POST',
@@ -148,14 +225,28 @@ export const servicesApi = {
     body: {
       name?: string;
       category?: string;
+      provider_type?: ProviderType;
+      provisioning_mode?: ProvisioningMode;
       endpoint_prefix?: string;
       description?: string;
       is_active?: boolean;
+      upstream_url?: string;
+      clear_upstream_url?: boolean;
+      upstream_auth_header?: string;
+      upstream_auth_prefix?: string;
+      upstream_auth_secret?: string;
+      clear_upstream_secret?: boolean;
+      timeout_seconds?: number;
+      approval_pin?: string;
     }
   ) =>
     request<ApiService>(`/api/v1/services/${serviceId}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
+    }),
+  probe: (serviceId: string) =>
+    request<UpstreamProbeResult>(`/api/v1/services/${serviceId}/probe`, {
+      method: 'POST',
     }),
   remove: (serviceId: string) =>
     request<void>(`/api/v1/services/${serviceId}`, {
@@ -184,6 +275,11 @@ export const keysApi = {
     managed_by?: string | null;
     expires_in_days?: number | null;
     service_ids?: string[];
+    provisioning_mode?: ProvisioningMode;
+    budget_limit_usd?: number | null;
+    budget_reset_period?: BudgetResetPeriod;
+    rate_limit_rpm?: number;
+    approval_pin?: string;
   }) =>
     request<ApiKeyCreatedResponse>('/api/v1/keys', {
       method: 'POST',
@@ -198,11 +294,30 @@ export const keysApi = {
       expires_at?: string | null;
       clear_expiry?: boolean;
       service_ids?: string[];
+      rate_limit_rpm?: number;
     }
   ) =>
     request<ApiKey>(`/api/v1/keys/${keyId}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
+    }),
+  topup: (
+    keyId: string,
+    body: {
+      add_usd?: number;
+      new_limit_usd?: number;
+      budget_reset_period?: BudgetResetPeriod;
+      note?: string;
+      approval_pin?: string;
+    }
+  ) =>
+    request<ApiKey>(`/api/v1/keys/${keyId}/topup`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  syncOpenRouter: (keyId: string) =>
+    request<ApiKey>(`/api/v1/keys/${keyId}/sync`, {
+      method: 'POST',
     }),
   revoke: (keyId: string) =>
     request<void>(`/api/v1/keys/${keyId}`, {
@@ -222,6 +337,9 @@ export const requestsApi = {
     project_name: string;
     purpose: string;
     requested_expiry_days: number | null;
+    requested_budget_usd?: number | null;
+    budget_reset_period?: BudgetResetPeriod;
+    provisioning_mode?: ProvisioningMode;
     service_ids?: string[];
   }) =>
     request<ApiKeyRequest>('/api/v1/requests', {
@@ -237,6 +355,12 @@ export const requestsApi = {
       managed_by?: string;
       review_note?: string;
       service_ids?: string[];
+      provisioning_mode?: ProvisioningMode;
+      budget_limit_usd?: number | null;
+      no_budget_limit?: boolean;
+      budget_reset_period?: BudgetResetPeriod;
+      rate_limit_rpm?: number;
+      approval_pin?: string;
     }
   ) =>
     request<ApiKeyRequestApprovedResponse>(`/api/v1/requests/${requestId}/approve`, {
@@ -299,7 +423,7 @@ export const labApi = {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(payload ?? { ping: 'hello-lab', timestamp: new Date().toISOString() });
     }
-    const res = await fetch(endpoint, init);
+    const res = await fetch(buildApiUrl(endpoint), init);
     const elapsedMs = Math.round((performance.now() - start) * 10) / 10;
     let data: unknown = null;
     try {

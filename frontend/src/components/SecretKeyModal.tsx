@@ -5,6 +5,7 @@ import { useI18n } from '../context/I18nContext';
 import { Modal } from './Modal';
 import { ServiceTagList } from './ServiceScopePicker';
 import { formatDate } from '../lib/format';
+import { API_BASE_URL } from '../lib/api';
 import type { ApiKey } from '../types/api';
 
 interface SecretKeyModalProps {
@@ -28,7 +29,8 @@ export const SecretKeyModal: React.FC<SecretKeyModalProps> = ({
 
   if (!apiKey || !rawKey) return null;
 
-  const sampleCurl = `curl -H "X-API-Key: ${rawKey}" ${window.location.origin}/api/v1/lab/test`;
+  const gatewayOrigin = API_BASE_URL || window.location.origin;
+  const sampleCurl = `curl -H "X-API-Key: ${rawKey}" ${gatewayOrigin}/api/v1/lab/test`;
 
   const handleCopyKey = async () => {
     try {
@@ -102,6 +104,20 @@ export const SecretKeyModal: React.FC<SecretKeyModalProps> = ({
             <span className="text-zinc-500">{t('secret.expiration')}</span>
             <p className="mt-0.5 font-medium text-zinc-900">
               {formatDate(apiKey.expires_at, locale, t('common.never'))}
+            </p>
+          </div>
+          <div>
+            <span className="text-zinc-500">{t('budget.label')}</span>
+            <p className="mt-0.5 font-mono font-semibold text-zinc-900">
+              {apiKey.budget_limit_usd !== null
+                ? `$${apiKey.budget_limit_usd.toFixed(2)} USD`
+                : t('budget.unlimited')}
+            </p>
+          </div>
+          <div>
+            <span className="text-zinc-500">{t('budget.modeLabel')}</span>
+            <p className="mt-0.5 font-medium text-zinc-900">
+              AI Gateway ({apiKey.rate_limit_rpm} RPM)
             </p>
           </div>
           <div className="col-span-2 border-t border-zinc-200 pt-2.5">

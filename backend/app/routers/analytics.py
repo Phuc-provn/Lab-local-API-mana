@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit import get_lab_monthly_spend_usd, get_or_create_policy
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import ApiKey, ApiKeyRequest, ApiUsageLog, RequestStatus, User, UserRole
@@ -28,15 +29,16 @@ async def get_analytics_overview(
 ) -> AnalyticsOverviewOut:
     now = datetime.now(timezone.utc)
     today_start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
+    month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
     start_date = (now - timedelta(days=days - 1)).date()
     window_start = datetime.combine(start_date, time.min, tzinfo=timezone.utc)
 
     is_member = current_user.role == UserRole.MEMBER
+    policy = await get_or_create_policy(db)
 
     # 1. Active & Total Keys
     key_scope = [ApiKey.owner_id == current_user.id] if is_member else []
-    total_keys_stmt = select(func.count(ApiKey.id)).where(*key_scope)
-    total_keys = int((await db.execute(total_keys_stmt)).scalar_one() or 0)
+    total_keys = int((await db.execute(select(func.count(ApiKey.id)).where(*key_scope))).scalar_one() or 0)
 
     active_keys_stmt = select(func.count(ApiKey.id)).where(
         *key_scope,
@@ -53,7 +55,7 @@ async def get_analytics_overview(
         pending_stmt = pending_stmt.where(ApiKeyRequest.requester_id == current_user.id)
     pending_requests = int((await db.execute(pending_stmt)).scalar_one() or 0)
 
-    # 3. Requests Today & Period Latency / Error Rate
+    # 3. Requests Today, Period Latency, Error Rate, Tokens & Monthly Spend
     log_scope = [ApiKey.owner_id == current_user.id] if is_member else []
 
     today_stmt = (
@@ -72,6 +74,9 @@ async def get_analytics_overview(
                 func.sum(case((ApiUsageLog.status_code >= 400, 1), else_=0)),
                 0,
             ).label("errors"),
+            func.coalesce(func.sum(ApiUsageLog.input_tokens + ApiUsageLog.output_tokens), 0).label(
+                "total_tokens"
+            ),
         )
         .select_from(ApiUsageLog)
         .join(ApiKey, ApiUsageLog.api_key_id == ApiKey.id)
@@ -82,8 +87,37 @@ async def get_analytics_overview(
     avg_response_time_ms = round(float(period_row.avg_ms or 0.0), 1)
     period_errors = int(period_row.errors or 0)
     error_rate_percent = round((period_errors / period_total) * 100.0, 1) if period_total > 0 else 0.0
+    total_tokens_period = int(period_row.total_tokens or 0)
 
-    # 4. Daily Time-Series (requests & errors over time)
+    if is_member:
+        mem_gw_spend = float(
+            (
+                await db.execute(
+                    select(func.coalesce(func.sum(ApiUsageLog.cost_usd), 0.0))
+                    .select_from(ApiUsageLog)
+                    .join(ApiKey, ApiUsageLog.api_key_id == ApiKey.id)
+                    .where(ApiKey.owner_id == current_user.id, ApiUsageLog.timestamp >= month_start)
+                )
+            ).scalar_one()
+            or 0.0
+        )
+        mem_or_spend = float(
+            (
+                await db.execute(
+                    select(func.coalesce(func.sum(ApiKey.spent_usd), 0.0)).where(
+                        ApiKey.owner_id == current_user.id, ApiKey.provisioning_mode == "openrouter"
+                    )
+                )
+            ).scalar_one()
+            or 0.0
+        )
+        total_spend_month_usd = round(mem_gw_spend + mem_or_spend, 4)
+        lab_cap = None
+    else:
+        total_spend_month_usd = await get_lab_monthly_spend_usd(db)
+        lab_cap = policy.lab_monthly_budget_cap_usd
+
+    # 4. Daily Time-Series (requests, errors & USD cost)
     day_col = func.date(ApiUsageLog.timestamp).label("day")
     daily_stmt = (
         select(
@@ -94,6 +128,7 @@ async def get_analytics_overview(
                 0,
             ).label("errors"),
             func.coalesce(func.avg(ApiUsageLog.response_time_ms), 0.0).label("avg_ms"),
+            func.coalesce(func.sum(ApiUsageLog.cost_usd), 0.0).label("cost_usd"),
         )
         .select_from(ApiUsageLog)
         .join(ApiKey, ApiUsageLog.api_key_id == ApiKey.id)
@@ -110,6 +145,7 @@ async def get_analytics_overview(
             requests=int(row.requests or 0),
             errors=int(row.errors or 0),
             avg_response_time_ms=round(float(row.avg_ms or 0.0), 1),
+            cost_usd=round(float(row.cost_usd or 0.0), 4),
         )
 
     requests_over_time: list[DailyUsagePoint] = []
@@ -118,7 +154,9 @@ async def get_analytics_overview(
         requests_over_time.append(
             daily_map.get(
                 d_str,
-                DailyUsagePoint(date=d_str, requests=0, errors=0, avg_response_time_ms=0.0),
+                DailyUsagePoint(
+                    date=d_str, requests=0, errors=0, avg_response_time_ms=0.0, cost_usd=0.0
+                ),
             )
         )
 
@@ -128,6 +166,7 @@ async def get_analytics_overview(
             ApiKey.id,
             ApiKey.name,
             ApiKey.key_prefix,
+            ApiKey.spent_usd,
             User.full_name,
             User.email,
             func.count(ApiUsageLog.id).label("request_count"),
@@ -136,7 +175,9 @@ async def get_analytics_overview(
         .join(User, ApiKey.owner_id == User.id)
         .join(ApiUsageLog, ApiUsageLog.api_key_id == ApiKey.id)
         .where(*log_scope, ApiUsageLog.timestamp >= window_start)
-        .group_by(ApiKey.id, ApiKey.name, ApiKey.key_prefix, User.full_name, User.email)
+        .group_by(
+            ApiKey.id, ApiKey.name, ApiKey.key_prefix, ApiKey.spent_usd, User.full_name, User.email
+        )
         .order_by(func.count(ApiUsageLog.id).desc())
         .limit(8)
     )
@@ -149,6 +190,7 @@ async def get_analytics_overview(
             owner_email=row.email,
             request_count=int(row.request_count or 0),
             avg_response_time_ms=round(float(row.avg_ms or 0.0), 1),
+            spent_usd=round(float(row.spent_usd or 0.0), 4),
         )
         for row in (await db.execute(top_keys_stmt)).all()
     ]
@@ -161,6 +203,7 @@ async def get_analytics_overview(
             User.email,
             func.count(func.distinct(ApiKey.id)).label("key_count"),
             func.count(ApiUsageLog.id).label("request_count"),
+            func.coalesce(func.sum(ApiUsageLog.cost_usd), 0.0).label("spent_usd"),
         )
         .join(ApiKey, ApiKey.owner_id == User.id)
         .join(ApiUsageLog, ApiUsageLog.api_key_id == ApiKey.id)
@@ -176,6 +219,7 @@ async def get_analytics_overview(
             email=row.email,
             key_count=int(row.key_count or 0),
             request_count=int(row.request_count or 0),
+            spent_usd=round(float(row.spent_usd or 0.0), 4),
         )
         for row in (await db.execute(top_members_stmt)).all()
     ]
@@ -189,6 +233,9 @@ async def get_analytics_overview(
             avg_response_time_ms=avg_response_time_ms,
             pending_requests=pending_requests,
             error_rate_percent=error_rate_percent,
+            total_spend_month_usd=total_spend_month_usd,
+            lab_monthly_budget_cap_usd=lab_cap,
+            total_tokens_period=total_tokens_period,
         ),
         requests_over_time=requests_over_time,
         top_keys=top_keys,

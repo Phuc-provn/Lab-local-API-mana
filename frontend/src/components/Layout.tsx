@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   Activity,
+  BookOpen,
   Inbox,
   KeyRound,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Server,
@@ -34,6 +36,8 @@ const routeMetaKeys: Record<string, { title: TranslationKey; subtitle: Translati
   '/services': { title: 'route.services.title', subtitle: 'route.services.subtitle' },
   '/requests': { title: 'route.requests.title', subtitle: 'route.requests.subtitle' },
   '/logs': { title: 'route.logs.title', subtitle: 'route.logs.subtitle' },
+  '/guide': { title: 'route.guide.title', subtitle: 'route.guide.subtitle' },
+  '/security': { title: 'route.security.title', subtitle: 'route.security.subtitle' },
   '/users': { title: 'route.users.title', subtitle: 'route.users.subtitle' },
 };
 
@@ -70,6 +74,8 @@ export const Layout: React.FC = () => {
       visible: true,
     },
     { to: '/logs', labelKey: 'nav.logs', icon: Activity, visible: true },
+    { to: '/guide', labelKey: 'nav.guide', icon: BookOpen, visible: true },
+    { to: '/security', labelKey: 'nav.security', icon: Lock, visible: isManagerOrAdmin },
     { to: '/users', labelKey: 'nav.users', icon: Users, visible: isManagerOrAdmin },
   ];
 

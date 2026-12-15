@@ -33,6 +33,8 @@ async def _build_user_out(db: AsyncSession, user: User) -> UserOut:
         avatar_url=user.avatar_url,
         role=user.role,
         is_active=user.is_active,
+        has_approval_pin=bool(user.approval_pin_hash),
+        pin_locked_until=user.pin_locked_until,
         created_at=user.created_at,
         owned_key_count=owned_key_count,
     )

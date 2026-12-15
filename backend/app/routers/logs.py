@@ -101,6 +101,11 @@ async def list_usage_logs(
             status_code=log.status_code,
             ip_address=log.ip_address,
             response_time_ms=round(float(log.response_time_ms), 2),
+            service_slug=log.service_slug,
+            model_name=log.model_name,
+            input_tokens=int(log.input_tokens or 0),
+            output_tokens=int(log.output_tokens or 0),
+            cost_usd=round(float(log.cost_usd or 0.0), 6),
             timestamp=ensure_utc(log.timestamp) or log.timestamp,
         )
         for log, api_key_name, api_key_prefix, owner_name in rows

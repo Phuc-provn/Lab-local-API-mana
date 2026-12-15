@@ -10,6 +10,8 @@ import { RequestsPage } from './pages/RequestsPage';
 import { UsageLogsPage } from './pages/UsageLogsPage';
 import { UsersPage } from './pages/UsersPage';
 import { ServicesPage } from './pages/ServicesPage';
+import { SecurityPage } from './pages/SecurityPage';
+import { GuidePage } from './pages/GuidePage';
 
 const FullPageLoader: React.FC = () => {
   const { t } = useI18n();
@@ -71,6 +73,15 @@ export const App: React.FC = () => {
               <Route path="services" element={<ServicesPage />} />
               <Route path="requests" element={<RequestsPage />} />
               <Route path="logs" element={<UsageLogsPage />} />
+              <Route path="guide" element={<GuidePage />} />
+              <Route
+                path="security"
+                element={
+                  <ManagerRoute>
+                    <SecurityPage />
+                  </ManagerRoute>
+                }
+              />
               <Route
                 path="users"
                 element={

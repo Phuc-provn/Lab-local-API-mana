@@ -40,6 +40,8 @@ async def list_users(
             avatar_url=user.avatar_url,
             role=user.role,
             is_active=user.is_active,
+            has_approval_pin=bool(user.approval_pin_hash),
+            pin_locked_until=user.pin_locked_until,
             created_at=user.created_at,
             owned_key_count=int(owned_key_count or 0),
         )
@@ -103,6 +105,8 @@ async def update_user(
         avatar_url=target.avatar_url,
         role=target.role,
         is_active=target.is_active,
+        has_approval_pin=bool(target.approval_pin_hash),
+        pin_locked_until=target.pin_locked_until,
         created_at=target.created_at,
         owned_key_count=owned_key_count,
     )

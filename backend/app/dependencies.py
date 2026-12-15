@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.models import ApiKey, ApiService, User, UserRole, ensure_utc
+from app.ratelimit import rate_limiter
 from app.security import decode_access_token, hash_api_key
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -73,21 +74,34 @@ require_admin_or_manager = require_roles(UserRole.ADMIN, UserRole.MANAGER)
 async def verify_api_key(
     request: Request,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    x_goog_api_key: str | None = Header(default=None, alias="x-goog-api-key"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKey:
-    """Reusable FastAPI dependency to authenticate internal lab API calls via X-API-Key.
+    """Authenticate AI Gateway & lab API calls from standard SDKs/IDEs.
 
-    Sets `request.state.verified_api_key_id` so `ApiKeyTrackingMiddleware` records
-    usage logs and updates `last_used_at` asynchronously in BackgroundTasks without
-    slowing down the endpoint response.
+    Supports:
+      - X-API-Key / x-api-key (Anthropic SDK, Claude Code, Cline, custom scripts)
+      - Authorization: Bearer <key> (OpenAI SDK, Cursor, Continue, OpenWebUI)
+      - x-goog-api-key / ?key=<key> (Google Gemini SDK)
     """
-    if not x_api_key or not x_api_key.strip():
+    raw_candidate: str | None = None
+    if x_api_key and x_api_key.strip():
+        raw_candidate = x_api_key.strip()
+    elif authorization and authorization.strip().lower().startswith("bearer "):
+        raw_candidate = authorization.strip()[7:].strip()
+    elif x_goog_api_key and x_goog_api_key.strip():
+        raw_candidate = x_goog_api_key.strip()
+    elif request.query_params.get("key"):
+        raw_candidate = request.query_params.get("key", "").strip()
+
+    if not raw_candidate:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing X-API-Key header.",
+            detail="Missing API key (provide X-API-Key, Authorization: Bearer, or x-goog-api-key).",
         )
 
-    key_hash = hash_api_key(x_api_key.strip())
+    key_hash = hash_api_key(raw_candidate)
     stmt = (
         select(ApiKey)
         .options(selectinload(ApiKey.owner), selectinload(ApiKey.services))
@@ -102,7 +116,7 @@ async def verify_api_key(
             detail="Invalid API key.",
         )
 
-    # Track even failed attempts against known keys (disabled/expired/unscoped) for audit visibility
+    # Track all attempts against known keys (including blocked calls) for audit visibility
     request.state.verified_api_key_id = api_key.id
 
     if not api_key.is_active:
@@ -125,6 +139,17 @@ async def verify_api_key(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="API key owner account is inactive.",
+        )
+
+    # Layer 4: Per-key sliding-window rate limit (prevents runaway loop draining credit card!)
+    rpm = int(api_key.rate_limit_rpm or 60)
+    allowed, _remaining, retry_after = rate_limiter.check(str(api_key.id), rpm)
+    if not allowed:
+        request.state.update_last_used = False
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded ({rpm} requests/min). Slow down or request a higher RPM limit.",
+            headers={"Retry-After": str(retry_after)},
         )
 
     request.state.update_last_used = True
@@ -150,7 +175,6 @@ async def enforce_service_scope(
             detail=f"Lab API service '{service.name}' is currently disabled.",
         )
 
-    # If the key has explicit service restrictions, verify membership
     if api_key.services:
         allowed_ids = {s.id for s in api_key.services}
         if service.id not in allowed_ids:
@@ -162,8 +186,6 @@ async def enforce_service_scope(
 
 
 def require_api_service(service_slug: str) -> Callable:
-    """Reusable dependency factory for protecting real hardware/device endpoints by service slug."""
-
     async def _guard(
         api_key: ApiKey = Depends(verify_api_key),
         db: AsyncSession = Depends(get_db),
